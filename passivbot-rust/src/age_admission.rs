@@ -23,6 +23,16 @@ pub fn eligible(now_ms: u64, inception_ms: Option<u64>, minimum_days: f64) -> bo
     elapsed_ms as f64 / DAY_MS >= minimum_days
 }
 
+/// [`eligible`] after the minimum-age check `coin_age_eligible` applies.
+pub fn eligible_checked(
+    now_ms: u64,
+    inception_ms: Option<u64>,
+    minimum_days: f64,
+) -> Result<bool, String> {
+    validate_minimum_days(minimum_days)?;
+    Ok(eligible(now_ms, inception_ms, minimum_days))
+}
+
 /// Compile the same monotone predicate to a replay index, without f32 day/timestamp loss.
 pub fn first_eligible_index(timestamps: &[u64], inception_ms: Option<u64>, days: f64) -> usize {
     timestamps.partition_point(|timestamp| !eligible(*timestamp, inception_ms, days))
@@ -57,5 +67,21 @@ mod tests {
         for invalid in [-1.0, f64::NAN, f64::INFINITY] {
             assert!(validate_minimum_days(invalid).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod rlib_entry_tests {
+    use super::*;
+
+    #[test]
+    fn eligible_checked_rejects_what_the_wrapper_rejects() {
+        for days in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(eligible_checked(0, Some(1), days).is_err());
+        }
+        let now = 10 * 86_400_000;
+        assert_eq!(eligible_checked(now, Some(1), 5.0), Ok(true));
+        assert_eq!(eligible_checked(now, None, 5.0), Ok(false));
+        assert_eq!(eligible_checked(now, None, 0.0), Ok(true));
     }
 }

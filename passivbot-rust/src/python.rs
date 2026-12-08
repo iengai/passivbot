@@ -19,7 +19,7 @@ use crate::strategies::{
     TrailingMartingaleEntryParams,
 };
 use crate::trailing::{
-    trailing_bundle_to_tuple, tuple_to_trailing_bundle, update_trailing_bundle_sequence,
+    trailing_bundle_to_tuple, tuple_to_trailing_bundle,
 };
 use crate::types::OrderType;
 use crate::types::{
@@ -603,19 +603,13 @@ pub fn update_trailing_bundle_py(
     let lows = lows.as_slice()?;
     let closes = closes.as_slice()?;
 
-    let len = highs.len();
-    if lows.len() != len || closes.len() != len {
-        return Err(PyValueError::new_err(
-            "highs, lows, and closes must have the same length",
-        ));
-    }
-
     let mut bundle = match bundle {
         Some(values) => tuple_to_trailing_bundle(values),
         None => TrailingPriceBundle::default(),
     };
 
-    update_trailing_bundle_sequence(&mut bundle, highs, lows, closes);
+    crate::trailing::update_trailing_bundle_checked(&mut bundle, highs, lows, closes)
+        .map_err(PyValueError::new_err)?;
 
     Ok(trailing_bundle_to_tuple(&bundle))
 }

@@ -5494,6 +5494,7 @@ mod core {
         use crate::utils::{calc_pnl_long, qty_to_cost};
 
         include!("orchestrator_activation_tests.rs");
+        include!("orchestrator_input_tests.rs");
 
         fn tm_params_for_test(
             bot_params: &BotParams,

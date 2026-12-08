@@ -514,3 +514,17 @@ mod tests {
         .is_err());
     }
 }
+
+#[cfg(test)]
+mod rlib_entry_tests {
+    use super::*;
+
+    #[test]
+    fn project_native_returns_the_grid_the_python_project_wraps() {
+        let source = HslCandleSource::new(vec![]);
+        let (grid, last, _reasons) = source.project_native(0, 0, 0).unwrap();
+        assert_eq!((grid.start, grid.end), (0, 0));
+        assert!(last.is_none());
+        assert!(HslCandleSource::new(vec![]).project_native(60_000, 0, 0).is_err());
+    }
+}

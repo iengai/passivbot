@@ -42,6 +42,22 @@ pub fn update_trailing_bundle_sequence(
     }
 }
 
+/// [`update_trailing_bundle_sequence`] after the length check
+/// `update_trailing_bundle_py` applies.
+pub fn update_trailing_bundle_checked(
+    bundle: &mut TrailingPriceBundle,
+    highs: &[f64],
+    lows: &[f64],
+    closes: &[f64],
+) -> Result<(), String> {
+    let len = highs.len();
+    if lows.len() != len || closes.len() != len {
+        return Err("highs, lows, and closes must have the same length".into());
+    }
+    update_trailing_bundle_sequence(bundle, highs, lows, closes);
+    Ok(())
+}
+
 #[inline]
 pub fn trailing_bundle_to_tuple(bundle: &TrailingPriceBundle) -> (f64, f64, f64, f64) {
     (
@@ -179,5 +195,22 @@ mod tests {
         assert_eq!(bundle.max_since_min, 10.0);
         assert_eq!(bundle.max_since_open, 11.0);
         assert_eq!(bundle.min_since_max, 10.0);
+    }
+}
+
+#[cfg(test)]
+mod rlib_entry_tests {
+    use super::*;
+
+    #[test]
+    fn checked_update_rejects_mismatched_lengths_and_matches_sequence() {
+        let mut bundle = TrailingPriceBundle::default();
+        assert!(update_trailing_bundle_checked(&mut bundle, &[1.0, 2.0], &[1.0], &[1.0, 2.0]).is_err());
+        let (highs, lows, closes) = ([3.0, 5.0, 4.0], [1.0, 2.0, 1.5], [2.0, 4.0, 2.5]);
+        let mut checked = TrailingPriceBundle::default();
+        update_trailing_bundle_checked(&mut checked, &highs, &lows, &closes).unwrap();
+        let mut plain = TrailingPriceBundle::default();
+        update_trailing_bundle_sequence(&mut plain, &highs, &lows, &closes);
+        assert_eq!(trailing_bundle_to_tuple(&checked), trailing_bundle_to_tuple(&plain));
     }
 }

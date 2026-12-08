@@ -606,3 +606,25 @@ mod tests {
         assert_eq!(market.pnl(3.0), crossing.pnl(3.0));
     }
 }
+
+#[cfg(test)]
+mod rlib_entry_tests {
+    use super::*;
+
+    #[test]
+    fn loss_gate_headroom_matches_the_wrapper_composition() {
+        assert_eq!(loss_gate_headroom(1000.0, false, None, 0.0), Ok(None));
+        let cap = active_gate_cap(true, Some(0.1)).unwrap().unwrap();
+        assert_eq!(
+            loss_gate_headroom(1000.0, true, Some(0.1), 20.0),
+            Ok(Some(crate::hsl_decay::allowance(1000.0, cap, 20.0).unwrap()))
+        );
+        assert!(loss_gate_headroom(1000.0, true, Some(f64::NAN), 0.0).is_err());
+    }
+
+    #[test]
+    fn project_close_reservation_rejects_malformed_json() {
+        assert!(project_close_reservation("{}").is_err());
+        assert!(project_close_reservation("not json").is_err());
+    }
+}

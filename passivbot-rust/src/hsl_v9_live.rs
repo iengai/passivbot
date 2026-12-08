@@ -528,3 +528,18 @@ mod tests {
         assert!(realized_memory_json(&input.to_string()).is_err());
     }
 }
+
+#[cfg(test)]
+mod rlib_entry_tests {
+    use super::*;
+
+    #[test]
+    fn json_entry_points_reject_malformed_input() {
+        assert!(evaluate_json("{}").is_err());
+        assert!(evaluate_grids_json("{}", &[]).is_err());
+        assert!(realized_memory_json("{}").is_err());
+        let mut replay = HslV9Replay::new();
+        assert!(replay.evaluate_json("{}").is_err());
+        assert!(replay.evaluate_grids_json("{}", &[]).is_err());
+    }
+}

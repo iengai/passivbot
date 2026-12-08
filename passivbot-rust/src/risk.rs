@@ -1432,3 +1432,12 @@ mod tests {
         assert!((gated[0].price - 100.0).abs() < 1e-12);
     }
 }
+
+#[cfg(test)]
+mod rlib_entry_tests {
+    #[test]
+    fn calc_unstucking_close_rejects_malformed_json() {
+        assert!(super::calc_unstucking_close("{}").is_err());
+        assert!(super::calc_unstucking_close("[]").is_err());
+    }
+}

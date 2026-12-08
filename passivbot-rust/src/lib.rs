@@ -64,7 +64,8 @@ fn coin_age_eligible(
     let inception_ms = inception_ms
         .map(python::age_timestamp_from_py)
         .transpose()?;
-    Ok(age_admission::eligible(now_ms, inception_ms, minimum_days))
+    age_admission::eligible_checked(now_ms, inception_ms, minimum_days)
+        .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 #[cfg(feature = "python")]

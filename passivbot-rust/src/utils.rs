@@ -1039,16 +1039,18 @@ pub fn ema_last_f64(values: &[f64], span: f64) -> f64 {
     )
 }
 
+/// [`ema_last_f64`] after the span check `ema_last` applies.
+pub fn ema_last_checked(values: &[f64], span: f64) -> Result<f64, String> {
+    if !span.is_finite() || span <= 0.0 {
+        return Err("EMA span must be finite and greater than zero".into());
+    }
+    Ok(ema_last_f64(values, span))
+}
+
 #[cfg(feature = "python")]
 #[pyfunction(name = "ema_last")]
 pub fn ema_last_py(values: PyReadonlyArray1<'_, f64>, span: f64) -> PyResult<f64> {
-    if !span.is_finite() || span <= 0.0 {
-        return Err(PyValueError::new_err(
-            "EMA span must be finite and greater than zero",
-        ));
-    }
-    let values = values.as_slice()?;
-    Ok(ema_last_f64(values, span))
+    ema_last_checked(values.as_slice()?, span).map_err(PyValueError::new_err)
 }
 
 /// Absolute difference divided by the absolute reference, on scale one.
@@ -1758,5 +1760,27 @@ mod tests {
             ema_last_f64(&values[1..], 2.25)
         );
         assert_eq!(ema_last_f64(&[2.0, 4.0], 0.5), 4.0);
+    }
+}
+
+#[cfg(test)]
+mod rlib_entry_tests {
+    use super::*;
+
+    #[test]
+    fn ema_last_checked_rejects_bad_spans() {
+        for span in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(ema_last_checked(&[1.0, 2.0], span).is_err());
+        }
+        assert_eq!(ema_last_checked(&[1.0, 2.0, 3.0], 2.0), Ok(ema_last_f64(&[1.0, 2.0, 3.0], 2.0)));
+    }
+
+    #[test]
+    fn order_price_gap_fraction_by_side() {
+        assert_eq!(order_price_gap_fraction("buy", 99.0, 100.0), Ok(1.0 - 0.99));
+        assert_eq!(order_price_gap_fraction(" SELL ", 101.0, 100.0), Ok(1.01 - 1.0));
+        assert_eq!(order_price_gap_fraction("buy", f64::NAN, 100.0), Ok(0.0));
+        assert_eq!(order_price_gap_fraction("sell", 101.0, 0.0), Ok(0.0));
+        assert!(order_price_gap_fraction("hold", 101.0, 100.0).is_err());
     }
 }
