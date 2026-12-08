@@ -1865,11 +1865,9 @@ impl HslV9Replay {
         Self::new()
     }
 
-    #[cfg(feature = "python")]
     fn evaluate(&mut self, input_json: &str) -> PyResult<String> {
         self.evaluate_json(input_json).map_err(PyValueError::new_err)
     }
-    #[cfg(feature = "python")]
     fn evaluate_grids(
         &mut self,
         input_json: &str,

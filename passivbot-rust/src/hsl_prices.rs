@@ -347,7 +347,6 @@ impl HslCandleSource {
     }
 
     #[pyo3(signature = (start, end, observation_offset=0))]
-    #[cfg(feature = "python")]
     fn project(&self, start: i64, end: i64, observation_offset: i64) -> PyResult<NativeProjection> {
         self.project_native(start, end, observation_offset)
             .map_err(PyValueError::new_err)

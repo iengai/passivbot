@@ -1217,9 +1217,7 @@ pub fn calc_ask_order_price_gap_fraction(order_price: f64, market_price: f64) ->
 
 /// Signed passive-side gap relative to market price, using buy/sell order side.
 /// Invalid prices retain zero; an invalid order side with valid prices is an error.
-#[cfg(feature = "python")]
-#[pyfunction]
-pub fn calc_order_price_gap_fraction(side: &str, order_price: f64, market_price: f64) -> PyResult<f64> {
+pub fn order_price_gap_fraction(side: &str, order_price: f64, market_price: f64) -> Result<f64, String> {
     if !order_price.is_finite() || !market_price.is_finite() || market_price <= 0.0 {
         return Ok(0.0);
     }
@@ -1228,13 +1226,19 @@ pub fn calc_order_price_gap_fraction(side: &str, order_price: f64, market_price:
         "buy" => 1.0 - order_price / market_price,
         "sell" => order_price / market_price - 1.0,
         other => {
-            return Err(PyValueError::new_err(format!(
+            return Err(format!(
                 "invalid order side '{}'; expected 'buy' or 'sell'",
                 other
-            )))
+            ))
         }
     };
     Ok(diff)
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+pub fn calc_order_price_gap_fraction(side: &str, order_price: f64, market_price: f64) -> PyResult<f64> {
+    order_price_gap_fraction(side, order_price, market_price).map_err(PyValueError::new_err)
 }
 
 pub fn calc_ema_price_bid(

@@ -1,3 +1,8 @@
+// The pure-Rust build (`--no-default-features`) links the strategy engine
+// without the bindings and the backtester they drive; code only those use
+// is dead there.
+#![cfg_attr(not(feature = "python"), allow(dead_code))]
+
 pub mod age_admission;
 mod backtest;
 pub mod close_risk;

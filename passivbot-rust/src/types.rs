@@ -185,7 +185,6 @@ impl HlcvsBundle {
         self.meta.coins.len()
     }
 
-    #[cfg(feature = "python")]
     pub fn validate_shapes(&self, py: Python<'_>) -> PyResult<()> {
         let hlcvs_ref = self.hlcvs.bind(py);
         let shape = hlcvs_ref.shape();
