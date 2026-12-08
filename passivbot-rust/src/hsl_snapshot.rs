@@ -1,6 +1,7 @@
 //! Immutable HSL snapshot preparation. Boundary uncertainty is not a risk veto.
 use crate::hsl_history::{self as history, Fill, History, Position, PositionSide};
 use crate::hsl_sum::CurrencySum;
+#[cfg(feature = "python")]
 use pyo3::{exceptions::PyValueError, prelude::*};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -450,6 +451,7 @@ fn prepare_inner(input: &Input, admitted: bool) -> Result<Output, String> {
         reasons,
     })
 }
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn hsl_snapshot(input_json: &str) -> PyResult<String> {
     let input: Input =

@@ -10,7 +10,9 @@ use crate::types::{
     TrailingPriceBundle,
 };
 use crate::utils::calc_new_psize_pprice;
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -372,6 +374,7 @@ fn measure(p: &Probe) -> Result<Measurements, String> {
     })
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn config_prefilter_metrics_json(raw: &str) -> PyResult<String> {
     let input: Probe =

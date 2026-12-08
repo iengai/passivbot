@@ -6,10 +6,13 @@ use super::{
 };
 use crate::hsl_decay::{Event, Policy};
 use crate::hsl_history::{self, Fill, Position, PositionSide};
+#[cfg(feature = "python")]
 use crate::hsl_prices::HslPriceGrid;
 use crate::hsl_snapshot;
 use crate::hsl_support::{budget, normalize_admitted};
+#[cfg(feature = "python")]
 use pyo3::{exceptions::PyValueError, prelude::*};
+#[cfg(feature = "python")]
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -500,7 +503,7 @@ impl Ledger {
 
 /// A replay cache owns only retained normalized facts and a disposable Rust
 /// fold. clear_derived_cache rebuilds exactly from the same factual initializer.
-#[pyclass(module = "passivbot_rust")]
+#[cfg_attr(feature = "python", pyclass(module = "passivbot_rust"))]
 #[derive(Clone, Default)]
 pub struct HslV9Replay {
     ledger: Option<Ledger>,
@@ -514,6 +517,7 @@ pub struct HslV9Replay {
     reconstruction: Option<&'static str>,
 }
 
+#[cfg(feature = "python")]
 fn attach_grids(input: &mut Input, grids: Vec<PyRef<'_, HslPriceGrid>>) -> Result<(), String> {
     if grids.len() != input.snapshot.pairs.len() {
         return Err("v9 continuity price grid count mismatch".into());
@@ -1776,38 +1780,16 @@ impl HslV9Replay {
     }
 }
 
-#[pymethods]
 impl HslV9Replay {
-    #[new]
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
-    fn evaluate(&mut self, input_json: &str) -> PyResult<String> {
-        let raw: Value =
-            serde_json::from_str(input_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let input = Input::deserialize(&raw).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let output = self.consume(raw, input).map_err(PyValueError::new_err)?;
-        serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
-    }
-    fn evaluate_grids(
-        &mut self,
-        input_json: &str,
-        grids: Vec<PyRef<'_, HslPriceGrid>>,
-    ) -> PyResult<String> {
-        let raw: Value =
-            serde_json::from_str(input_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mut input =
-            Input::deserialize(&raw).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        attach_grids(&mut input, grids).map_err(PyValueError::new_err)?;
-        let output = self.consume(raw, input).map_err(PyValueError::new_err)?;
-        serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
-    }
-    fn clear_derived_cache(&mut self) {
+    pub fn clear_derived_cache(&mut self) {
         self.cache_valid = false;
     }
 
-    fn cache_info(&self) -> BTreeMap<String, usize> {
+    pub fn cache_info(&self) -> BTreeMap<String, usize> {
         let mut info = BTreeMap::from([
             ("initialized".into(), usize::from(self.ledger.is_some())),
             ("rebuilds".into(), self.rebuilds),
@@ -1853,6 +1835,47 @@ impl HslV9Replay {
             info.insert(name.into(), count);
         }
         info
+    }
+}
+
+#[cfg(feature = "python")]
+#[pymethods]
+impl HslV9Replay {
+    #[new]
+    fn py_new() -> Self {
+        Self::new()
+    }
+
+    #[cfg(feature = "python")]
+    fn evaluate(&mut self, input_json: &str) -> PyResult<String> {
+        let raw: Value =
+            serde_json::from_str(input_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let input = Input::deserialize(&raw).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let output = self.consume(raw, input).map_err(PyValueError::new_err)?;
+        serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+    #[cfg(feature = "python")]
+    fn evaluate_grids(
+        &mut self,
+        input_json: &str,
+        grids: Vec<PyRef<'_, HslPriceGrid>>,
+    ) -> PyResult<String> {
+        let raw: Value =
+            serde_json::from_str(input_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let mut input =
+            Input::deserialize(&raw).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        attach_grids(&mut input, grids).map_err(PyValueError::new_err)?;
+        let output = self.consume(raw, input).map_err(PyValueError::new_err)?;
+        serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+    #[pyo3(name = "clear_derived_cache")]
+    fn py_clear_derived_cache(&mut self) {
+        self.clear_derived_cache()
+    }
+
+    #[pyo3(name = "cache_info")]
+    fn py_cache_info(&self) -> BTreeMap<String, usize> {
+        self.cache_info()
     }
 }
 

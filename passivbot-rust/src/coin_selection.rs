@@ -1,6 +1,9 @@
 use crate::types::ForagerScoreWeights;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyAny;
+#[cfg(feature = "python")]
 use pyo3::FromPyObject;
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -636,6 +639,7 @@ pub struct CoinFeatureInput {
     pub ema_entry_price_gap_fraction: f64,
 }
 
+#[cfg(feature = "python")]
 impl<'source> FromPyObject<'source> for CoinFeatureInput {
     fn extract(ob: &'source PyAny) -> PyResult<Self> {
         let index = ob.get_item("index")?.extract::<usize>()?;
@@ -667,6 +671,7 @@ impl From<CoinFeatureInput> for CoinFeature {
     }
 }
 
+#[cfg(feature = "python")]
 impl<'source> FromPyObject<'source> for ForagerScoreWeights {
     fn extract(ob: &'source PyAny) -> PyResult<Self> {
         Ok(Self {
@@ -680,6 +685,7 @@ impl<'source> FromPyObject<'source> for ForagerScoreWeights {
     }
 }
 
+#[cfg(feature = "python")]
 impl<'source> FromPyObject<'source> for ForagerCandidate {
     fn extract(ob: &'source PyAny) -> PyResult<Self> {
         Ok(Self {
@@ -697,6 +703,7 @@ impl<'source> FromPyObject<'source> for ForagerCandidate {
     }
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn select_coin_indices_py(
     py_features: Vec<CoinFeatureInput>,
@@ -726,6 +733,7 @@ pub fn select_coin_indices_py(
     Ok(select_coins(&features, &cfg))
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn select_forager_candidates_py(
     py_candidates: Vec<ForagerCandidate>,
@@ -1124,6 +1132,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "python")]
 pub(crate) fn extract_rms_directionality_weight(dict: &pyo3::types::PyDict) -> PyResult<f64> {
     if dict.contains("unilateralness")? {
         return Err(pyo3::exceptions::PyValueError::new_err(
@@ -1136,6 +1145,7 @@ pub(crate) fn extract_rms_directionality_weight(dict: &pyo3::types::PyDict) -> P
     }
 }
 
+#[cfg(feature = "python")]
 fn extract_rms_directionality_score(ob: &PyAny) -> PyResult<f64> {
     let dict = ob.downcast::<pyo3::types::PyDict>()?;
     if dict.contains("unilateralness_score")? {

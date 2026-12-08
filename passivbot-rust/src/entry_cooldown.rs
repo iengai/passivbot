@@ -148,6 +148,7 @@ pub(crate) fn effective_duration(
     Ok(minutes)
 }
 
+#[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 pub fn entry_cooldown_durations_json(raw: &str) -> pyo3::PyResult<String> {
     crate::orchestrator::entry_cooldown_durations_json(raw)

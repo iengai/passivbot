@@ -2,7 +2,9 @@
 //! The estimated path is authoritative for HSL only, never an exchange ledger repair.
 
 use crate::hsl_sum::CurrencySum;
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -563,6 +565,7 @@ pub(crate) fn reconstruct_with_prices(
     })
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn hsl_history(input_json: &str) -> PyResult<String> {
     let input: Input =

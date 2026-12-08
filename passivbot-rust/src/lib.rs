@@ -1,43 +1,51 @@
-mod age_admission;
-mod backtest;
-mod close_risk;
-mod closes;
-mod coin_selection;
-mod config_prefilter;
-mod core_metrics;
-mod core_metrics_gpu;
-mod constants;
-mod dynamic;
-mod entries;
-mod entry_cooldown;
-mod exposure_rms;
-mod gpu;
-mod hsl_decay;
-mod hsl_history;
-mod hsl_intent;
-mod hsl_json;
-mod hsl_prices;
-mod hsl_snapshot;
-mod hsl_sum;
-mod hsl_support;
-mod hsl_v9_live;
-mod limit_fills;
-mod orchestrator;
+pub mod age_admission;
+pub mod backtest;
+pub mod close_risk;
+pub mod closes;
+pub mod coin_selection;
+pub mod config_prefilter;
+pub mod core_metrics;
+pub mod core_metrics_gpu;
+pub mod constants;
+pub mod dynamic;
+pub mod entries;
+pub mod entry_cooldown;
+pub mod exposure_rms;
+pub mod gpu;
+pub mod hsl_decay;
+pub mod hsl_history;
+pub mod hsl_intent;
+pub mod hsl_json;
+pub mod hsl_prices;
+pub mod hsl_snapshot;
+pub mod hsl_sum;
+pub mod hsl_support;
+pub mod hsl_v9_live;
+pub mod limit_fills;
+pub mod orchestrator;
+#[cfg(feature = "python")]
 mod python;
-mod risk;
-mod strategies;
-mod trailing;
-mod types;
-mod rms_directionality;
-mod utils;
+pub mod risk;
+pub mod strategies;
+pub mod trailing;
+pub mod types;
+pub mod rms_directionality;
+pub mod utils;
 
+#[cfg(feature = "python")]
 use coin_selection::{select_coin_indices_py, select_forager_candidates_py};
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
+#[cfg(feature = "python")]
 use pyo3::wrap_pyfunction;
+#[cfg(feature = "python")]
 use python::*;
+#[cfg(feature = "python")]
 use utils::*;
 
+#[cfg(feature = "python")]
 #[pyfunction]
 #[pyo3(signature = (now_ms, inception_ms, minimum_days))]
 fn coin_age_eligible(
@@ -53,6 +61,7 @@ fn coin_age_eligible(
     Ok(age_admission::eligible(now_ms, inception_ms, minimum_days))
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 #[pyo3(signature = (timestamps, inception_ms, minimum_days))]
 fn coin_age_first_eligible_index(
@@ -80,6 +89,7 @@ fn coin_age_first_eligible_index(
     ))
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 fn gpu_ema_bootstrap_counts_py<'py>(
     py: Python<'py>,
@@ -117,6 +127,7 @@ fn gpu_ema_bootstrap_counts_py<'py>(
     Ok(counts.into_pyarray_bound(py))
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 fn runtime_build_info(py: Python<'_>) -> PyResult<PyObject> {
     let info = PyDict::new_bound(py);
@@ -128,16 +139,19 @@ fn runtime_build_info(py: Python<'_>) -> PyResult<PyObject> {
     Ok(info.into())
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 fn mps_ema_anchor_multicoin_source_py() -> &'static str {
     gpu::mps_ema_anchor_multicoin_source()
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 fn mps_ema_anchor_multicoin_long_source_py() -> &'static str {
     gpu::mps_ema_anchor_multicoin_long_source()
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 fn mps_trailing_martingale_multicoin_source_py() -> &'static str {
     gpu::mps_trailing_martingale_multicoin_source()
@@ -145,6 +159,7 @@ fn mps_trailing_martingale_multicoin_source_py() -> &'static str {
 
 
 /// A Python module implemented in Rust.
+#[cfg(feature = "python")]
 #[pymodule]
 fn passivbot_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(coin_age_eligible, m)?)?;

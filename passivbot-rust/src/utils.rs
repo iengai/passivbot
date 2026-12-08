@@ -1,7 +1,10 @@
 use crate::constants::{LONG, SHORT};
 use crate::types::ExchangeParams;
+#[cfg(feature = "python")]
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1};
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 
 /// Rounds a number to the specified number of decimal places.
@@ -201,12 +204,13 @@ fn gpu_decimal_metadata(value: f64) -> (u32, u32, u32, i32) {
     )
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn gpu_decimal_metadata_py(values: Vec<f64>) -> Vec<(u32, u32, u32, i32)> {
     values.into_iter().map(gpu_decimal_metadata).collect()
 }
 
 /// The caller keeps the input immutable until packing completes.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn gpu_decimal_metadata_array_py<'py>(
     py: Python<'py>,
@@ -849,19 +853,19 @@ pub fn tolerant_round_up_preserve_step(value: f64, step: f64) -> f64 {
 }
 
 /// Rounds up a number to the nearest multiple of the given step.
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn round_up(n: f64, step: f64) -> f64 {
     round_up_preserve_step(n, step)
 }
 
 /// Rounds a number to the nearest multiple of the given step.
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn round_(n: f64, step: f64) -> f64 {
     round_at_venue_step(n, step, RoundingMode::Nearest)
 }
 
 /// Rounds down a number to the nearest multiple of the given step.
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn round_dn(n: f64, step: f64) -> f64 {
     round_dn_preserve_step(n, step)
 }
@@ -906,7 +910,7 @@ pub fn quantize_qty(qty: f64, qty_step: f64, mode: RoundingMode, context: &str) 
     quantize_value(qty, qty_step, mode, context)
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn round_dynamic(n: f64, d: i32) -> f64 {
     if n == 0.0 {
         return n;
@@ -917,7 +921,7 @@ pub fn round_dynamic(n: f64, d: i32) -> f64 {
     round_to_decimal_places(result, 10)
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn round_dynamic_up(n: f64, d: i32) -> f64 {
     if n == 0.0 {
         return n;
@@ -928,7 +932,7 @@ pub fn round_dynamic_up(n: f64, d: i32) -> f64 {
     round_to_decimal_places(result, 10)
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn round_dynamic_dn(n: f64, d: i32) -> f64 {
     if n == 0.0 {
         return n;
@@ -947,7 +951,7 @@ pub fn round_dynamic_dn(n: f64, d: i32) -> f64 {
 /// - If any input is non-finite ⇒ hold `prev_val`.
 /// - If `prev_val == 0.0` ⇒ pass through `val`.
 /// - Else update iff |val - prev_val| / |prev_val| > max(0, pct).
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn hysteresis(val: f64, prev_val: f64, pct: f64) -> f64 {
     if !(val.is_finite() && prev_val.is_finite() && pct.is_finite()) {
         return prev_val;
@@ -1035,6 +1039,7 @@ pub fn ema_last_f64(values: &[f64], span: f64) -> f64 {
     )
 }
 
+#[cfg(feature = "python")]
 #[pyfunction(name = "ema_last")]
 pub fn ema_last_py(values: PyReadonlyArray1<'_, f64>, span: f64) -> PyResult<f64> {
     if !span.is_finite() || span <= 0.0 {
@@ -1048,7 +1053,7 @@ pub fn ema_last_py(values: PyReadonlyArray1<'_, f64>, span: f64) -> PyResult<f64
 
 /// Absolute difference divided by the absolute reference, on scale one.
 /// A zero reference retains the existing zero/positive-infinity convention.
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn calc_abs_relative_difference_fraction(value: f64, reference: f64) -> f64 {
     if reference == 0.0 {
         if value == 0.0 {
@@ -1061,7 +1066,7 @@ pub fn calc_abs_relative_difference_fraction(value: f64, reference: f64) -> f64 
     }
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn cost_to_qty(cost: f64, price: f64, c_mult: f64) -> f64 {
     if price > 0.0 {
         (cost.abs() / price) / c_mult
@@ -1070,12 +1075,12 @@ pub fn cost_to_qty(cost: f64, price: f64, c_mult: f64) -> f64 {
     }
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn qty_to_cost(qty: f64, price: f64, c_mult: f64) -> f64 {
     (qty.abs() * price) * c_mult
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn calc_wallet_exposure(
     c_mult: f64,
     balance: f64,
@@ -1103,7 +1108,7 @@ pub fn calc_wallet_exposure_if_filled(
     calc_wallet_exposure(exchange_params.c_mult, balance, new_psize, new_pprice)
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn calc_new_psize_pprice(
     psize: f64,
     pprice: f64,
@@ -1154,12 +1159,12 @@ pub fn interpolate(x: f64, xs: &[f64], ys: &[f64]) -> f64 {
     result
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn calc_pnl_long(entry_price: f64, close_price: f64, qty: f64, c_mult: f64) -> f64 {
     qty.abs() * c_mult * (close_price - entry_price)
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn calc_pnl_short(entry_price: f64, close_price: f64, qty: f64, c_mult: f64) -> f64 {
     qty.abs() * c_mult * (entry_price - close_price)
 }
@@ -1167,7 +1172,7 @@ pub fn calc_pnl_short(entry_price: f64, close_price: f64, qty: f64, c_mult: f64)
 /// Signed price move from the average entry price, positive when favorable to the position.
 /// Long: observed/entry - 1; short: 1 - observed/entry.
 /// A nonpositive or NaN entry price returns zero; an unknown pside panics.
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn calc_signed_entry_distance_fraction(
     pside: usize,
     average_entry_price: f64,
@@ -1212,6 +1217,7 @@ pub fn calc_ask_order_price_gap_fraction(order_price: f64, market_price: f64) ->
 
 /// Signed passive-side gap relative to market price, using buy/sell order side.
 /// Invalid prices retain zero; an invalid order side with valid prices is an error.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn calc_order_price_gap_fraction(side: &str, order_price: f64, market_price: f64) -> PyResult<f64> {
     if !order_price.is_finite() || !market_price.is_finite() || market_price <= 0.0 {

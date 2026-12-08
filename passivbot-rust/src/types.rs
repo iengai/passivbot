@@ -1,10 +1,14 @@
 use core::str::FromStr;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
+#[cfg(feature = "python")]
 use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods, PyUntypedArrayMethods};
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::{Py, PyResult, Python};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(feature = "python")]
 use std::collections::HashSet;
 use strum_macros::{Display, EnumIter, EnumString};
 
@@ -134,6 +138,7 @@ pub struct HlcvsMeta {
     pub active_coin_indices: Option<Vec<usize>>,
 }
 
+#[cfg(feature = "python")]
 pub(crate) fn validate_hlcvs_shape(shape: &[usize]) -> PyResult<()> {
     let [timesteps, _, features] = shape else {
         return Err(PyValueError::new_err(format!(
@@ -152,6 +157,7 @@ pub(crate) fn validate_hlcvs_shape(shape: &[usize]) -> PyResult<()> {
 /// Represents a fully-qualified HLCV tensor and its associated metadata.  The NumPy arrays are
 /// stored as owned Python references so Rust callers can obtain zero-copy views as needed while
 /// Python retains control over the underlying memory.
+#[cfg(feature = "python")]
 #[derive(Clone)]
 pub struct HlcvsBundle {
     pub hlcvs: Py<PyArray3<f64>>,
@@ -162,6 +168,7 @@ pub struct HlcvsBundle {
     pub eligibility_rows: Option<Py<PyArray1<i32>>>,
 }
 
+#[cfg(feature = "python")]
 impl HlcvsBundle {
     pub fn coin_meta_by_index(&self, idx: usize) -> Option<&CoinMeta> {
         self.meta.coins.iter().find(|coin| coin.index == idx)
@@ -178,6 +185,7 @@ impl HlcvsBundle {
         self.meta.coins.len()
     }
 
+    #[cfg(feature = "python")]
     pub fn validate_shapes(&self, py: Python<'_>) -> PyResult<()> {
         let hlcvs_ref = self.hlcvs.bind(py);
         let shape = hlcvs_ref.shape();

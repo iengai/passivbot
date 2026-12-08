@@ -1,7 +1,9 @@
 //! Causal, bounded historical close projection for HSL only.
 //! Estimated rows are ephemeral risk inputs, never a factual candle ledger.
 
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -227,6 +229,7 @@ fn project_selected(
     Ok(Prices { rows, reasons })
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn hsl_prices(input_json: &str) -> PyResult<String> {
     let input =
@@ -252,14 +255,13 @@ type NativeProjection = (HslPriceGrid, Option<(f64, i64)>, Vec<String>);
 
 /// Immutable factual input, never a retained trading permission. Only the shared
 /// source projection can construct it; Python exports are detached copies.
-#[pyclass(module = "passivbot_rust", frozen)]
+#[cfg_attr(feature = "python", pyclass(module = "passivbot_rust", frozen))]
 pub struct HslPriceGrid {
     pub(crate) start: i64,
     pub(crate) end: i64,
     pub(crate) prices: BTreeMap<i64, f64>,
 }
 
-#[pymethods]
 impl HslPriceGrid {
     pub fn values(&self) -> BTreeMap<String, f64> {
         self.prices
@@ -269,6 +271,16 @@ impl HslPriceGrid {
     }
 }
 
+#[cfg(feature = "python")]
+#[pymethods]
+impl HslPriceGrid {
+    #[pyo3(name = "values")]
+    fn py_values(&self) -> BTreeMap<String, f64> {
+        self.values()
+    }
+}
+
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn hsl_price_grid(start: i64, end: i64, candles: Vec<CandleRow>) -> PyResult<PriceGrid> {
     let (grid, last, reasons) = hsl_native_price_grid(start, end, candles)?;
@@ -277,15 +289,13 @@ pub fn hsl_price_grid(start: i64, end: i64, candles: Vec<CandleRow>) -> PyResult
 
 /// Immutable source rows, not a projected history or a trading permission.
 /// Projection rechecks the exact window and observation clock on every call.
-#[pyclass(module = "passivbot_rust", frozen)]
+#[cfg_attr(feature = "python", pyclass(module = "passivbot_rust", frozen))]
 pub struct HslCandleSource {
     candles: Vec<Candle>,
 }
 
-#[pymethods]
 impl HslCandleSource {
-    #[new]
-    fn new(candles: Vec<CandleRow>) -> Self {
+    pub fn new(candles: Vec<CandleRow>) -> Self {
         Self {
             candles: candles
                 .into_iter()
@@ -304,10 +314,13 @@ impl HslCandleSource {
         }
     }
 
-    #[pyo3(signature = (start, end, observation_offset=0))]
-    fn project(&self, start: i64, end: i64, observation_offset: i64) -> PyResult<NativeProjection> {
-        let result = minute_prices_from_candles(start, end, &self.candles, observation_offset)
-            .map_err(PyValueError::new_err)?;
+    pub fn project_native(
+        &self,
+        start: i64,
+        end: i64,
+        observation_offset: i64,
+    ) -> Result<NativeProjection, String> {
+        let result = minute_prices_from_candles(start, end, &self.candles, observation_offset)?;
         let last = result.rows.last().map(|row| (row.close, row.source_end));
         Ok((
             HslPriceGrid {
@@ -325,6 +338,23 @@ impl HslCandleSource {
     }
 }
 
+#[cfg(feature = "python")]
+#[pymethods]
+impl HslCandleSource {
+    #[new]
+    fn py_new(candles: Vec<CandleRow>) -> Self {
+        Self::new(candles)
+    }
+
+    #[pyo3(signature = (start, end, observation_offset=0))]
+    #[cfg(feature = "python")]
+    fn project(&self, start: i64, end: i64, observation_offset: i64) -> PyResult<NativeProjection> {
+        self.project_native(start, end, observation_offset)
+            .map_err(PyValueError::new_err)
+    }
+}
+
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn hsl_native_price_grid(
     start: i64,

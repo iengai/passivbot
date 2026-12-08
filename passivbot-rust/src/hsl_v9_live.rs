@@ -4,6 +4,7 @@ use crate::hsl_decay::{self, Event, Policy, ScopeState};
 use crate::hsl_intent::{Action, Decision, LifecycleEvent};
 use crate::hsl_snapshot::Input as Snapshot;
 use crate::hsl_support::{budget, ExposureBudget};
+#[cfg(feature = "python")]
 use pyo3::{exceptions::PyValueError, prelude::*};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -219,6 +220,7 @@ pub fn evaluate(input: Input) -> Result<Output, String> {
     continuity::one_shot(input)
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn hsl_v9_evaluate(input_json: &str) -> PyResult<String> {
     let input =
@@ -227,6 +229,7 @@ pub fn hsl_v9_evaluate(input_json: &str) -> PyResult<String> {
     serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn hsl_v9_evaluate_grids(
     input_json: &str,
@@ -320,6 +323,7 @@ fn fold_realized_memory(
 
 /// Evaluate a single continuous realized-loss filter over canonical ordered facts.
 /// Same-time cashflows remain individual events, never a netted cohort.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn realized_memory_v9(input_json: &str) -> PyResult<String> {
     let input: RealizedInput =
@@ -338,6 +342,7 @@ pub fn realized_memory_v9(input_json: &str) -> PyResult<String> {
     serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn calc_auto_unstuck_allowance_v9(
     balance: f64,
@@ -454,6 +459,7 @@ mod tests {
         assert_eq!(risk.signal_raw_fraction, (200.5_f32 / 600.5_f32) as f64);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn realized_memory_clips_each_ordered_fill_and_queries_do_not_net_cohorts() {
         let input = json!({"memory_ema_span_minutes":3,"start":0,"now":60000,"known_origin":true,
@@ -467,6 +473,7 @@ mod tests {
         assert_eq!(output["initial_drawdown"], json!(0.0));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn realized_memory_unknown_prefix_declares_initializer_without_claiming_tail_recovery() {
         let suffix = json!({"memory_ema_span_minutes":3,"start":60000,"now":120000,
@@ -490,6 +497,7 @@ mod tests {
         assert_eq!(exact["drawdown"], json!(10.0));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn shared_realized_memory_replays_each_observed_fill_once() {
         let mut input = json!({"start":0,"now":120000,"known_origin":true,

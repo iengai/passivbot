@@ -174,11 +174,13 @@ impl RollingRms {
     }
 }
 
+#[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 pub fn rms_directionality_warmup_returns(span: f64) -> pyo3::PyResult<usize> {
     warmup_returns(span).map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
+#[cfg(feature = "python")]
 #[pyo3::prelude::pyfunction]
 pub fn calc_signed_rms_directionality(closes: Vec<f64>, span: f64) -> pyo3::PyResult<f64> {
     signed_rms(&closes, span).map_err(pyo3::exceptions::PyValueError::new_err)
