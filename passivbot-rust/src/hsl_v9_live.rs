@@ -220,13 +220,41 @@ pub fn evaluate(input: Input) -> Result<Output, String> {
     continuity::one_shot(input)
 }
 
+/// JSON in, JSON out, as `hsl_v9_evaluate`.
+pub fn evaluate_json(input_json: &str) -> Result<String, String> {
+    let input = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let output = evaluate(input)?;
+    serde_json::to_string(&output).map_err(|e| e.to_string())
+}
+
+/// As [`evaluate_json`], with each pair's minute prices taken from `grids`
+/// (one per snapshot pair, in order), as `hsl_v9_evaluate_grids`.
+pub fn evaluate_grids_json(
+    input_json: &str,
+    grids: &[&crate::hsl_prices::HslPriceGrid],
+) -> Result<String, String> {
+    let mut input: Input = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    if grids.len() != input.snapshot.pairs.len() {
+        return Err("v9 price grid count mismatch".into());
+    }
+    for (pair, grid) in input.snapshot.pairs.iter_mut().zip(grids) {
+        if grid.start != input.snapshot.start
+            || grid.end != input.snapshot.now
+            || pair.prices_at != grid.end
+            || !pair.prices.is_empty()
+        {
+            return Err("v9 price grid observation mismatch".into());
+        }
+        pair.prices = grid.prices.clone();
+    }
+    let output = evaluate(input)?;
+    serde_json::to_string(&output).map_err(|e| e.to_string())
+}
+
 #[cfg(feature = "python")]
 #[pyfunction]
 pub fn hsl_v9_evaluate(input_json: &str) -> PyResult<String> {
-    let input =
-        serde_json::from_str(input_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let output = evaluate(input).map_err(PyValueError::new_err)?;
-    serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
+    evaluate_json(input_json).map_err(PyValueError::new_err)
 }
 
 #[cfg(feature = "python")]
@@ -235,23 +263,8 @@ pub fn hsl_v9_evaluate_grids(
     input_json: &str,
     grids: Vec<PyRef<'_, crate::hsl_prices::HslPriceGrid>>,
 ) -> PyResult<String> {
-    let mut input: Input =
-        serde_json::from_str(input_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    if grids.len() != input.snapshot.pairs.len() {
-        return Err(PyValueError::new_err("v9 price grid count mismatch"));
-    }
-    for (pair, grid) in input.snapshot.pairs.iter_mut().zip(grids) {
-        if grid.start != input.snapshot.start
-            || grid.end != input.snapshot.now
-            || pair.prices_at != grid.end
-            || !pair.prices.is_empty()
-        {
-            return Err(PyValueError::new_err("v9 price grid observation mismatch"));
-        }
-        pair.prices = grid.prices.clone();
-    }
-    let output = evaluate(input).map_err(PyValueError::new_err)?;
-    serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
+    let grids: Vec<&crate::hsl_prices::HslPriceGrid> = grids.iter().map(|g| &**g).collect();
+    evaluate_grids_json(input_json, &grids).map_err(PyValueError::new_err)
 }
 
 #[derive(Deserialize)]
@@ -323,13 +336,9 @@ fn fold_realized_memory(
 
 /// Evaluate a single continuous realized-loss filter over canonical ordered facts.
 /// Same-time cashflows remain individual events, never a netted cohort.
-#[cfg(feature = "python")]
-#[pyfunction]
-pub fn realized_memory_v9(input_json: &str) -> PyResult<String> {
-    let input: RealizedInput =
-        serde_json::from_str(input_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let same_time = validate_realized_facts(input.start, input.now, &input.fills)
-        .map_err(PyValueError::new_err)?;
+pub fn realized_memory_json(input_json: &str) -> Result<String, String> {
+    let input: RealizedInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let same_time = validate_realized_facts(input.start, input.now, &input.fills)?;
     let output = fold_realized_memory(
         input.memory_ema_span_minutes,
         input.start,
@@ -337,9 +346,14 @@ pub fn realized_memory_v9(input_json: &str) -> PyResult<String> {
         input.known_origin,
         &input.fills,
         same_time,
-    )
-    .map_err(PyValueError::new_err)?;
-    serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
+    )?;
+    serde_json::to_string(&output).map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+pub fn realized_memory_v9(input_json: &str) -> PyResult<String> {
+    realized_memory_json(input_json).map_err(PyValueError::new_err)
 }
 
 #[cfg(feature = "python")]
@@ -459,27 +473,25 @@ mod tests {
         assert_eq!(risk.signal_raw_fraction, (200.5_f32 / 600.5_f32) as f64);
     }
 
-    #[cfg(feature = "python")]
     #[test]
     fn realized_memory_clips_each_ordered_fill_and_queries_do_not_net_cohorts() {
         let input = json!({"memory_ema_span_minutes":3,"start":0,"now":60000,"known_origin":true,
             "fills":[{"identity":"profit","timestamp":0,"net":10},
                      {"identity":"loss","timestamp":0,"net":-15}]})
         .to_string();
-        let output: Value = serde_json::from_str(&realized_memory_v9(&input).unwrap()).unwrap();
+        let output: Value = serde_json::from_str(&realized_memory_json(&input).unwrap()).unwrap();
         assert_eq!(output["drawdown"], json!(7.5));
         assert_eq!(output["unknown_prefix"], json!(false));
         assert_eq!(output["initialization"], json!("known_zero_origin"));
         assert_eq!(output["initial_drawdown"], json!(0.0));
     }
 
-    #[cfg(feature = "python")]
     #[test]
     fn realized_memory_unknown_prefix_declares_initializer_without_claiming_tail_recovery() {
         let suffix = json!({"memory_ema_span_minutes":3,"start":60000,"now":120000,
             "known_origin":false,"fills":[]})
         .to_string();
-        let result: Value = serde_json::from_str(&realized_memory_v9(&suffix).unwrap()).unwrap();
+        let result: Value = serde_json::from_str(&realized_memory_json(&suffix).unwrap()).unwrap();
         assert_eq!(result["drawdown"], json!(0.0));
         assert_eq!(result["unknown_prefix"], json!(true));
         assert_eq!(result["initialization"], json!("unknown_prefix_zero"));
@@ -493,11 +505,10 @@ mod tests {
             {"identity":"prior-loss","timestamp":0,"net":-40.0}
         ]})
         .to_string();
-        let exact: Value = serde_json::from_str(&realized_memory_v9(&complete).unwrap()).unwrap();
+        let exact: Value = serde_json::from_str(&realized_memory_json(&complete).unwrap()).unwrap();
         assert_eq!(exact["drawdown"], json!(10.0));
     }
 
-    #[cfg(feature = "python")]
     #[test]
     fn shared_realized_memory_replays_each_observed_fill_once() {
         let mut input = json!({"start":0,"now":120000,"known_origin":true,
@@ -507,13 +518,13 @@ mod tests {
                      {"identity":"short_profit","timestamp":60000,"net":10},
                      {"identity":"maker_rebate","timestamp":60000,"net":1},
                      {"identity":"panic_loss","timestamp":120000,"net":-5}]});
-        let output = realized_memory_v9(&input.to_string()).unwrap();
+        let output = realized_memory_json(&input.to_string()).unwrap();
         let observation: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(observation["drawdown"], json!(9.5));
         assert_eq!(observation["fills"], json!(5));
-        assert_eq!(realized_memory_v9(&input.to_string()).unwrap(), output);
+        assert_eq!(realized_memory_json(&input.to_string()).unwrap(), output);
 
         input["fills"][1]["identity"] = json!("entry_fee");
-        assert!(realized_memory_v9(&input.to_string()).is_err());
+        assert!(realized_memory_json(&input.to_string()).is_err());
     }
 }

@@ -1,5 +1,5 @@
 pub mod age_admission;
-pub mod backtest;
+mod backtest;
 pub mod close_risk;
 pub mod closes;
 pub mod coin_selection;
@@ -23,6 +23,7 @@ pub mod hsl_support;
 pub mod hsl_v9_live;
 pub mod limit_fills;
 pub mod orchestrator;
+pub mod orchestrator_input;
 #[cfg(feature = "python")]
 mod python;
 pub mod risk;

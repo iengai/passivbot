@@ -16,7 +16,7 @@ where
 }
 
 /// Validate dormant caps too. A numeric cap is never an enablement signal.
-pub(crate) fn active_gate_cap(enabled: bool, cap: Option<f64>) -> Result<Option<f64>, String> {
+pub fn active_gate_cap(enabled: bool, cap: Option<f64>) -> Result<Option<f64>, String> {
     if cap.is_some_and(|cap| !(0.0..1.0).contains(&cap)) {
         return Err("loss_gate_max_drawdown_fraction must be finite and in [0, 1)".into());
     }
@@ -347,6 +347,27 @@ impl UnstuckExposure {
             .filter(|ratio| qty > 0.0 && *ratio < before && *ratio >= self.trigger)
             .map(|_| qty)
     }
+}
+
+
+/// JSON in, JSON out, as `project_close_reservation_json`.
+pub fn project_close_reservation(input_json: &str) -> Result<String, String> {
+    let input: ReservationInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let output = input.evaluate()?;
+    serde_json::to_string(&output).map_err(|e| e.to_string())
+}
+
+/// Loss-gate headroom, as `calc_loss_gate_headroom_v9`.
+pub fn loss_gate_headroom(
+    balance: f64,
+    loss_gate_enabled: bool,
+    loss_gate_max_drawdown_fraction: Option<f64>,
+    drawdown: f64,
+) -> Result<Option<f64>, String> {
+    active_gate_cap(loss_gate_enabled, loss_gate_max_drawdown_fraction).and_then(|cap| {
+        cap.map(|cap| crate::hsl_decay::allowance(balance, cap, drawdown))
+            .transpose()
+    })
 }
 
 #[cfg(test)]

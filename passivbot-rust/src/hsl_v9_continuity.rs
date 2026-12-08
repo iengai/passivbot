@@ -6,13 +6,11 @@ use super::{
 };
 use crate::hsl_decay::{Event, Policy};
 use crate::hsl_history::{self, Fill, Position, PositionSide};
-#[cfg(feature = "python")]
 use crate::hsl_prices::HslPriceGrid;
 use crate::hsl_snapshot;
 use crate::hsl_support::{budget, normalize_admitted};
 #[cfg(feature = "python")]
 use pyo3::{exceptions::PyValueError, prelude::*};
-#[cfg(feature = "python")]
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -517,8 +515,7 @@ pub struct HslV9Replay {
     reconstruction: Option<&'static str>,
 }
 
-#[cfg(feature = "python")]
-fn attach_grids(input: &mut Input, grids: Vec<PyRef<'_, HslPriceGrid>>) -> Result<(), String> {
+fn attach_grids(input: &mut Input, grids: &[&HslPriceGrid]) -> Result<(), String> {
     if grids.len() != input.snapshot.pairs.len() {
         return Err("v9 continuity price grid count mismatch".into());
     }
@@ -1785,6 +1782,28 @@ impl HslV9Replay {
         Self::default()
     }
 
+    /// JSON in, JSON out, as the Python `evaluate`.
+    pub fn evaluate_json(&mut self, input_json: &str) -> Result<String, String> {
+        let raw: Value = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+        let input = Input::deserialize(&raw).map_err(|e| e.to_string())?;
+        let output = self.consume(raw, input)?;
+        serde_json::to_string(&output).map_err(|e| e.to_string())
+    }
+
+    /// As [`Self::evaluate_json`], with one minute-price grid per snapshot
+    /// pair, as the Python `evaluate_grids`.
+    pub fn evaluate_grids_json(
+        &mut self,
+        input_json: &str,
+        grids: &[&HslPriceGrid],
+    ) -> Result<String, String> {
+        let raw: Value = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+        let mut input = Input::deserialize(&raw).map_err(|e| e.to_string())?;
+        attach_grids(&mut input, grids)?;
+        let output = self.consume(raw, input)?;
+        serde_json::to_string(&output).map_err(|e| e.to_string())
+    }
+
     pub fn clear_derived_cache(&mut self) {
         self.cache_valid = false;
     }
@@ -1848,11 +1867,7 @@ impl HslV9Replay {
 
     #[cfg(feature = "python")]
     fn evaluate(&mut self, input_json: &str) -> PyResult<String> {
-        let raw: Value =
-            serde_json::from_str(input_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let input = Input::deserialize(&raw).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let output = self.consume(raw, input).map_err(PyValueError::new_err)?;
-        serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
+        self.evaluate_json(input_json).map_err(PyValueError::new_err)
     }
     #[cfg(feature = "python")]
     fn evaluate_grids(
@@ -1860,13 +1875,9 @@ impl HslV9Replay {
         input_json: &str,
         grids: Vec<PyRef<'_, HslPriceGrid>>,
     ) -> PyResult<String> {
-        let raw: Value =
-            serde_json::from_str(input_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mut input =
-            Input::deserialize(&raw).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        attach_grids(&mut input, grids).map_err(PyValueError::new_err)?;
-        let output = self.consume(raw, input).map_err(PyValueError::new_err)?;
-        serde_json::to_string(&output).map_err(|e| PyValueError::new_err(e.to_string()))
+        let grids: Vec<&HslPriceGrid> = grids.iter().map(|g| &**g).collect();
+        self.evaluate_grids_json(input_json, &grids)
+            .map_err(PyValueError::new_err)
     }
     #[pyo3(name = "clear_derived_cache")]
     fn py_clear_derived_cache(&mut self) {

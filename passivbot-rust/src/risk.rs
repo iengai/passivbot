@@ -562,6 +562,14 @@ struct StandaloneUnstuckPosition {
     market_order_slippage_fraction: f64,
 }
 
+/// JSON in, the selected unstuck close out, as `calc_unstucking_close_py`:
+/// `(symbol index, side index, order)`.
+pub fn calc_unstucking_close(input_json: &str) -> Result<Option<(usize, usize, Order)>, String> {
+    let input: StandaloneUnstuckInput =
+        serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    input.evaluate()
+}
+
 impl StandaloneUnstuckInput {
     pub(crate) fn evaluate(self) -> Result<Option<(usize, usize, Order)>, String> {
         let headroom = active_gate_cap(self.loss_gate_enabled, self.loss_gate_max_drawdown_fraction)?
