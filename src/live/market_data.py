@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import sys
 from collections import Counter
 from typing import Iterable
@@ -723,9 +724,29 @@ async def get_orchestrator_market_snapshots(
     return snapshots
 
 
+LIVE_MARKET_SNAPSHOT_MAX_AGE_ENV = "PASSIVBOT_LIVE_MARKET_SNAPSHOT_MAX_AGE_MS"
+_LIVE_MARKET_SNAPSHOT_MAX_AGE_DEFAULT_MS = 10_000
+_LIVE_MARKET_SNAPSHOT_MAX_AGE_LIMITS_MS = (5_000, 60_000)
+
+
 def live_market_snapshot_max_age_ms(bot) -> int:
+    """Safety TTL for quotes consumed by planning.
+
+    The process environment may raise it for hosts whose account refresh
+    (balance, positions, open orders) takes longer than the default: a plan
+    prepared from quotes older than this is discarded, and with fallback EMAs
+    it cannot retry with fresh quotes, so a slow refresh repeats forever.
+    """
     del bot
-    return 10_000
+    raw = os.environ.get(LIVE_MARKET_SNAPSHOT_MAX_AGE_ENV, "").strip()
+    if not raw:
+        return _LIVE_MARKET_SNAPSHOT_MAX_AGE_DEFAULT_MS
+    try:
+        value = int(raw)
+    except ValueError:
+        return _LIVE_MARKET_SNAPSHOT_MAX_AGE_DEFAULT_MS
+    low, high = _LIVE_MARKET_SNAPSHOT_MAX_AGE_LIMITS_MS
+    return max(low, min(high, value))
 
 
 def live_market_snapshot_fetch_max_age_ms(bot) -> int:

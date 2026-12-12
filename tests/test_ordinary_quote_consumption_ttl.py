@@ -318,3 +318,26 @@ async def test_calc_orders_deferral_resets_churn_only_on_divergence(reason, pres
         emit.assert_not_called()
     else:
         emit.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, 10_000),
+        ("", 10_000),
+        ("30000", 30_000),
+        (" 20000 ", 20_000),
+        ("1000", 5_000),
+        ("600000", 60_000),
+        ("thirty", 10_000),
+    ],
+)
+def test_live_market_snapshot_max_age_env_override(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv(market_data.LIVE_MARKET_SNAPSHOT_MAX_AGE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(market_data.LIVE_MARKET_SNAPSHOT_MAX_AGE_ENV, raw)
+    assert market_data.live_market_snapshot_max_age_ms(None) == expected
+    bot = SimpleNamespace()
+    bot._live_market_snapshot_max_age_ms = lambda: market_data.live_market_snapshot_max_age_ms(bot)
+    assert market_data.live_market_snapshot_fetch_max_age_ms(bot) == max(1_000, expected // 2)
