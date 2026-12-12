@@ -340,4 +340,4 @@ def test_live_market_snapshot_max_age_env_override(monkeypatch, raw, expected):
     assert market_data.live_market_snapshot_max_age_ms(None) == expected
     bot = SimpleNamespace()
     bot._live_market_snapshot_max_age_ms = lambda: market_data.live_market_snapshot_max_age_ms(bot)
-    assert market_data.live_market_snapshot_fetch_max_age_ms(bot) == max(1_000, expected // 2)
+    assert market_data.live_market_snapshot_fetch_max_age_ms(bot) == min(expected, 10_000) // 2

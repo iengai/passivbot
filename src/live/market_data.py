@@ -727,31 +727,55 @@ async def get_orchestrator_market_snapshots(
 LIVE_MARKET_SNAPSHOT_MAX_AGE_ENV = "PASSIVBOT_LIVE_MARKET_SNAPSHOT_MAX_AGE_MS"
 _LIVE_MARKET_SNAPSHOT_MAX_AGE_DEFAULT_MS = 10_000
 _LIVE_MARKET_SNAPSHOT_MAX_AGE_LIMITS_MS = (5_000, 60_000)
+_live_market_snapshot_max_age_cache: tuple[str, int] | None = None
 
 
 def live_market_snapshot_max_age_ms(bot) -> int:
-    """Safety TTL for quotes consumed by planning.
+    """Safety TTL for quotes and account surfaces consumed by planning.
 
-    The process environment may raise it for hosts whose account refresh
-    (balance, positions, open orders) takes longer than the default: a plan
-    prepared from quotes older than this is discarded, and with fallback EMAs
-    it cannot retry with fresh quotes, so a slow refresh repeats forever.
+    The process environment may override the 10 s default (clamped to 5-60 s;
+    an unparsable value keeps the default), e.g. to raise it on hosts whose
+    account refresh (balance, positions, open orders) takes longer than 10 s:
+    a plan prepared from quotes older than this is discarded, and with
+    fallback EMAs it cannot retry with fresh quotes, so a slow refresh repeats
+    forever. The effective value is logged once per distinct raw setting.
     """
+    global _live_market_snapshot_max_age_cache
     del bot
     raw = os.environ.get(LIVE_MARKET_SNAPSHOT_MAX_AGE_ENV, "").strip()
-    if not raw:
-        return _LIVE_MARKET_SNAPSHOT_MAX_AGE_DEFAULT_MS
-    try:
-        value = int(raw)
-    except ValueError:
-        return _LIVE_MARKET_SNAPSHOT_MAX_AGE_DEFAULT_MS
-    low, high = _LIVE_MARKET_SNAPSHOT_MAX_AGE_LIMITS_MS
-    return max(low, min(high, value))
+    cached = _live_market_snapshot_max_age_cache
+    if cached is not None and cached[0] == raw:
+        return cached[1]
+    value = _LIVE_MARKET_SNAPSHOT_MAX_AGE_DEFAULT_MS
+    if raw:
+        try:
+            parsed = int(raw)
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            low, high = _LIVE_MARKET_SNAPSHOT_MAX_AGE_LIMITS_MS
+            value = max(low, min(high, parsed))
+        logging.info(
+            "[config] market snapshot max age %d ms (%s=%r)",
+            value,
+            LIVE_MARKET_SNAPSHOT_MAX_AGE_ENV,
+            raw,
+        )
+    _live_market_snapshot_max_age_cache = (raw, value)
+    return value
 
 
 def live_market_snapshot_fetch_max_age_ms(bot) -> int:
-    """Use a stricter fetch TTL than the hard safety TTL to leave planning headroom."""
-    max_age_ms = int(bot._live_market_snapshot_max_age_ms())
+    """Use a stricter fetch TTL than the hard safety TTL to leave planning headroom.
+
+    It follows the default safety TTL, not an override: raising the
+    consumption TTL for a slow account refresh does not make quote reuse
+    staler.
+    """
+    max_age_ms = min(
+        int(bot._live_market_snapshot_max_age_ms()),
+        _LIVE_MARKET_SNAPSHOT_MAX_AGE_DEFAULT_MS,
+    )
     return max(1_000, min(max_age_ms, int(max_age_ms * 0.5)))
 
 
