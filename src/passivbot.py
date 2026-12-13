@@ -60,6 +60,7 @@ from fill_events_manager import (
     fill_event_pnl_pending,
     signed_fee_paid_from_payload,
 )
+from live import plan_watchdog
 from live import (
     candle_ws,
     close_replacement_diagnostics,
@@ -3065,6 +3066,7 @@ class Passivbot:
     async def start_bot(self):
         """Initialise state, warm cached data, and launch background loops."""
         Passivbot._install_asyncio_runtime_exception_handler(self)
+        plan_watchdog.start(self)
         Passivbot._startup_timing_begin(self)
         self._log_startup_banner()
         runtime_data = self.runtime_identity.to_dict()
