@@ -1,10 +1,17 @@
 """The plan stall watchdog exits only after the configured limit."""
 
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from live import plan_watchdog
+
+
+@pytest.fixture(autouse=True)
+def _fresh_watch(monkeypatch):
+    monkeypatch.setitem(plan_watchdog._watched, "bot", None)
+    monkeypatch.setitem(plan_watchdog._watched, "thread", None)
 
 
 @pytest.mark.parametrize(
@@ -31,73 +38,81 @@ def test_stalled_for_uses_last_acceptance_then_start():
     assert plan_watchdog.stalled_for_ms(SimpleNamespace(), 61_000) is None
 
 
-def _drive(bot, times, limit_ms=600_000):
+def test_limit_is_tripled_before_the_first_plan():
+    assert plan_watchdog.limit_for(SimpleNamespace(), 600_000) == 1_800_000
+    accepted = SimpleNamespace(_console_ordinary_accepted_ms=0)
+    assert plan_watchdog.limit_for(accepted, 600_000) == 600_000
+
+
+def _drive(times, limit_ms=600_000, on_tick=None):
+    """Run the loop over the given clock readings; returns the exits it made."""
     clock_values = iter(times)
     exits = []
 
-    def sleep(_):
-        pass
-
     def clock():
         try:
-            return next(clock_values)
+            now = next(clock_values)
         except StopIteration:
             raise SystemExit  # ends the loop when no exit fired
+        if on_tick is not None:
+            on_tick(now)
+        return now
 
     try:
-        plan_watchdog._run(
-            bot, limit_ms, clock, lambda s, l: exits.append((s, l)), sleep, 0
-        )
+        plan_watchdog._run(limit_ms, clock, lambda s, l: exits.append((s, l)), lambda _: None, 0)
     except SystemExit:
         pass
     return exits
 
 
 def test_run_exits_once_past_limit():
-    bot = SimpleNamespace(_health_start_ms=0, _console_ordinary_accepted_ms=0)
-    assert _drive(bot, [100.0, 599.0, 600.0]) == [(600_000, 600_000)]
+    plan_watchdog._watched["bot"] = SimpleNamespace(
+        _health_start_ms=0, _console_ordinary_accepted_ms=0
+    )
+    assert _drive([100.0, 599.0, 600.0]) == [(600_000, 600_000)]
+
+
+def test_run_waits_three_limits_before_the_first_plan():
+    plan_watchdog._watched["bot"] = SimpleNamespace(_health_start_ms=0)
+    assert _drive([600.0, 1_799.0]) == []
+    assert _drive([1_800.0]) == [(1_800_000, 1_800_000)]
 
 
 def test_run_does_not_exit_while_plans_are_accepted():
-    times = [minute * 60.0 for minute in range(1, 40)]
+    bot = SimpleNamespace(_health_start_ms=0, _console_ordinary_accepted_ms=0)
+    plan_watchdog._watched["bot"] = bot
 
-    class Bot:
-        # Every check sees an acceptance 5 s old.
-        _health_start_ms = 0
+    def accept(now):
+        bot._console_ordinary_accepted_ms = int(now * 1000) - 5_000
 
-        @property
-        def _console_ordinary_accepted_ms(self):
-            return int(times_seen[-1] * 1000) - 5_000
+    assert _drive([minute * 60.0 for minute in range(1, 40)], on_tick=accept) == []
 
-    times_seen = []
-    clock_iter = iter(times)
 
-    def clock():
-        try:
-            t = next(clock_iter)
-        except StopIteration:
-            raise SystemExit
-        times_seen.append(t)
-        return t
+def test_run_follows_the_newest_bot():
+    stale = SimpleNamespace(_health_start_ms=0, _console_ordinary_accepted_ms=0)
+    fresh = SimpleNamespace(_health_start_ms=0, _console_ordinary_accepted_ms=0)
+    plan_watchdog._watched["bot"] = stale
 
-    exits = []
-    with pytest.raises(SystemExit):
-        plan_watchdog._run(Bot(), 600_000, clock, lambda s, l: exits.append(s), lambda _: None, 0)
-    assert exits == []
+    def restart_then_accept(now):
+        plan_watchdog._watched["bot"] = fresh
+        fresh._console_ordinary_accepted_ms = int(now * 1000) - 5_000
+
+    assert _drive([minute * 60.0 for minute in range(1, 40)], on_tick=restart_then_accept) == []
 
 
 def test_start_is_off_without_env(monkeypatch):
     monkeypatch.delenv(plan_watchdog.PLAN_STALL_EXIT_ENV, raising=False)
     assert plan_watchdog.start(SimpleNamespace()) is None
+    assert plan_watchdog._watched["bot"] is None
 
 
-def test_start_once_per_bot(monkeypatch):
+def test_start_runs_one_thread_and_rebinds_the_bot(monkeypatch):
     monkeypatch.setenv(plan_watchdog.PLAN_STALL_EXIT_ENV, "1800")
-    bot = SimpleNamespace(_health_start_ms=0)
-    blocker = []
+    first, second = SimpleNamespace(_health_start_ms=0), SimpleNamespace(_health_start_ms=0)
     thread = plan_watchdog.start(
-        bot, clock=lambda: 0.0, exit_fn=lambda s, l: blocker.append(s),
-        sleep=lambda _: __import__("time").sleep(3600), interval_s=0,
+        first, clock=lambda: 0.0, exit_fn=lambda s, l: None,
+        sleep=lambda _: time.sleep(3600), interval_s=0,
     )
     assert thread is not None and thread.daemon
-    assert plan_watchdog.start(bot) is None
+    assert plan_watchdog.start(second) is None
+    assert plan_watchdog._watched["bot"] is second

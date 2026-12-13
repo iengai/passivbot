@@ -4,9 +4,9 @@ A live bot can keep refreshing its account and printing health while no
 ordinary plan is ever accepted (enarjord/passivbot#2505): its orders then go
 unmanaged with no error to escalate. With ``PASSIVBOT_PLAN_STALL_EXIT_S`` set
 (seconds, at least 600), a daemon thread checks the age of the last accepted
-plan, or of the bot start before the first one, and ends the process with
-``PLAN_STALL_EXIT_CODE`` once it passes the limit, so the supervisor can
-relaunch the bot. A thread, not a task, so a blocked event loop is caught too.
+plan, or of the bot start before the first one (then against three times
+the limit), and ends the process with ``PLAN_STALL_EXIT_CODE`` once it passes
+the limit, so the supervisor can relaunch the bot. A thread, not a task, so a blocked event loop is caught too.
 Unset, empty, zero or unparsable leaves the watchdog off.
 """
 
@@ -45,6 +45,17 @@ def stalled_for_ms(bot, now_ms: int) -> int | None:
     return max(0, int(now_ms) - int(reference))
 
 
+def limit_for(bot, limit_ms: int) -> int:
+    """A bot that has accepted no plan yet gets three times the limit.
+
+    A fresh process facing an exchange outage cannot plan either; the longer
+    first wait keeps such a relaunch cycle slow while the outage lasts.
+    """
+    if getattr(bot, "_console_ordinary_accepted_ms", None) is None:
+        return 3 * limit_ms
+    return limit_ms
+
+
 def _exit_stalled(stalled_ms: int, limit_ms: int) -> None:
     logging.error(
         "[health] ordinary planning stalled past the watchdog limit | "
@@ -62,28 +73,43 @@ def _exit_stalled(stalled_ms: int, limit_ms: int) -> None:
     os._exit(PLAN_STALL_EXIT_CODE)
 
 
-def _run(bot, limit_ms: int, clock, exit_fn, sleep, interval_s: float) -> None:
+_watched = {"bot": None, "thread": None}
+
+
+def _run(limit_ms: int, clock, exit_fn, sleep, interval_s: float) -> None:
     while True:
         sleep(interval_s)
+        bot = _watched["bot"]
+        if bot is None:
+            continue
+        bot_limit_ms = limit_for(bot, limit_ms)
         stalled_ms = stalled_for_ms(bot, int(clock() * 1000))
-        if stalled_ms is not None and stalled_ms >= limit_ms:
-            exit_fn(stalled_ms, limit_ms)
+        if stalled_ms is not None and stalled_ms >= bot_limit_ms:
+            exit_fn(stalled_ms, bot_limit_ms)
             return
 
 
 def start(bot, *, clock=time.time, exit_fn=_exit_stalled, sleep=time.sleep,
           interval_s: float = _CHECK_INTERVAL_S) -> threading.Thread | None:
-    """Start the watchdog once per bot; returns the thread, or None when off."""
+    """Watch ``bot``: one thread per process, following the newest bot.
+
+    passivbot's main loop builds a new bot for every in-process restart, so
+    the thread reads whichever bot started last, never a discarded one.
+    Returns the thread when this call started it, else None.
+    """
     limit_ms = stall_limit_ms()
-    if limit_ms is None or getattr(bot, "_plan_watchdog_thread", None) is not None:
+    if limit_ms is None:
+        return None
+    _watched["bot"] = bot
+    if _watched["thread"] is not None:
         return None
     thread = threading.Thread(
         target=_run,
-        args=(bot, limit_ms, clock, exit_fn, sleep, interval_s),
+        args=(limit_ms, clock, exit_fn, sleep, interval_s),
         name="plan-stall-watchdog",
         daemon=True,
     )
-    bot._plan_watchdog_thread = thread
+    _watched["thread"] = thread
     thread.start()
     logging.info(
         "[config] plan stall watchdog on | limit=%.0fs exit_code=%d",
