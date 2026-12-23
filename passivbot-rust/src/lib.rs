@@ -22,6 +22,7 @@ pub mod hsl_history;
 pub mod hsl_intent;
 pub mod hsl_json;
 pub mod hsl_prices;
+mod hsl_series;
 pub mod hsl_snapshot;
 pub mod hsl_sum;
 pub mod hsl_support;

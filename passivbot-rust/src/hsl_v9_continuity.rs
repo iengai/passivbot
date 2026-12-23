@@ -7,12 +7,14 @@ use super::{
 use crate::hsl_decay::{Event, Policy};
 use crate::hsl_history::{self, Fill, Position, PositionSide};
 use crate::hsl_prices::HslPriceGrid;
+use crate::hsl_series::MinuteSeries;
 use crate::hsl_snapshot;
 use crate::hsl_support::{budget, normalize_admitted};
 #[cfg(feature = "python")]
 use pyo3::{exceptions::PyValueError, prelude::*};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 type PairKey = (String, u8);
@@ -62,6 +64,43 @@ fn held(pairs: &BTreeMap<PairKey, Position>) -> bool {
 }
 fn upnl(pairs: &BTreeMap<PairKey, Position>) -> Result<f64, String> {
     exact_upnl(pairs.values().map(|p| p.pnl(p.size, p.basis, p.mark)))
+}
+
+/// Identity of a committed tape prefix: its length and a 256-bit digest of
+/// its exact steps. Every call derives the whole tape again, so the prefix is
+/// only compared, never read back.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Tape {
+    len: usize,
+    digest: [u8; 32],
+}
+impl Tape {
+    fn hash(hash: &mut Sha256, steps: &[Step]) {
+        for step in steps {
+            let mut row = [0u8; 34];
+            row[..8].copy_from_slice(&step.timestamp.to_le_bytes());
+            row[8..16].copy_from_slice(&step.budget.to_bits().to_le_bytes());
+            row[16..24].copy_from_slice(&step.upnl.to_bits().to_le_bytes());
+            row[24..32].copy_from_slice(&step.net.to_bits().to_le_bytes());
+            row[32] = u8::from(step.exposed);
+            row[33] = u8::from(step.seed);
+            hash.update(row);
+        }
+    }
+    /// The tape of `steps`, and whether `self` is a prefix of it.
+    fn advance(&self, steps: &[Step]) -> (Self, bool) {
+        let mut hash = Sha256::new();
+        let prior = self.len.min(steps.len());
+        Self::hash(&mut hash, &steps[..prior]);
+        let digest: [u8; 32] = hash.clone().finalize().into();
+        let extends = prior == self.len && digest == self.digest;
+        Self::hash(&mut hash, &steps[prior..]);
+        let next = Self {
+            len: steps.len(),
+            digest: hash.finalize().into(),
+        };
+        (next, extends)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,7 +185,7 @@ struct PositionFact {
 struct PairFacts {
     metadata: Position,
     initial_mark_at: i64,
-    prices: BTreeMap<i64, f64>,
+    prices: MinuteSeries,
     fills: Vec<Fill>,
     /// Complete position observations, not replay-derived after-states.
     positions: BTreeMap<i64, PositionFact>,
@@ -295,14 +334,14 @@ impl Ledger {
                     .min(input.snapshot.now);
                 facts
                     .prices
-                    .retain(|t, _| *t < input.snapshot.start || *t > price_end);
+                    .retain(|t| t < input.snapshot.start || t > price_end);
             }
         }
         for (k, pair) in current {
             let facts = self.pairs.entry(k).or_insert_with(|| PairFacts {
                 metadata: pair.position.clone(),
                 initial_mark_at: pair.mark_at,
-                prices: BTreeMap::new(),
+                prices: MinuteSeries::default(),
                 fills: vec![],
                 positions: BTreeMap::new(),
             });
@@ -478,11 +517,7 @@ impl Ledger {
         // The ledger stores validated typed facts. Keep the original account
         // provenance above and reuse its retained inputs without a JSON round trip.
         for (pair, (key, facts)) in input.snapshot.pairs.iter_mut().zip(retained_pairs) {
-            pair.prices = facts
-                .prices
-                .range(self.origin..=self.anchor_now)
-                .map(|(&timestamp, &price)| (timestamp, price))
-                .collect();
+            pair.prices = facts.prices.range(self.origin..=self.anchor_now).collect();
             pair.fills = facts
                 .fills
                 .iter()
@@ -505,6 +540,8 @@ impl Ledger {
 #[derive(Clone, Default)]
 pub struct HslV9Replay {
     ledger: Option<Ledger>,
+    tape: Tape,
+    #[cfg(test)]
     steps: Vec<Step>,
     recorder: Recorder,
     cache_valid: bool,
@@ -692,13 +729,7 @@ fn bootstrap_steps(
                 // The historical estimator can backfill an absent pair tape
                 // from its capture quote. That is not causal mark support for
                 // an original source inventory followed by a real execution.
-                if !has_source_tail
-                    || ledger.pairs[&keys[i]]
-                        .prices
-                        .range(..=t)
-                        .next_back()
-                        .is_some()
-                {
+                if !has_source_tail || ledger.pairs[&keys[i]].prices.at_or_before(t).is_some() {
                     positions.get_mut(&keys[i]).unwrap().mark = selected[i].prices[&t];
                     marks.insert(keys[i].clone());
                 }
@@ -1047,17 +1078,12 @@ fn event_tape_to(
             // A newly selected pair may already have a causal completed mark
             // at/before the immutable anchor, or share a marked instrument.
             // Its later current quote is never used for this lookup.
-            let supported = facts
-                .prices
-                .range(..=ledger.anchor_now)
-                .next_back()
-                .map(|(_, price)| *price)
-                .or_else(|| {
-                    positions
-                        .iter()
-                        .find(|(pair, _)| pair.0 == k.0 && marks.contains(*pair))
-                        .map(|(_, p)| p.mark)
-                });
+            let supported = facts.prices.at_or_before(ledger.anchor_now).or_else(|| {
+                positions
+                    .iter()
+                    .find(|(pair, _)| pair.0 == k.0 && marks.contains(*pair))
+                    .map(|(_, p)| p.mark)
+            });
             if let Some(price) = supported {
                 positions.get_mut(k).unwrap().mark = price;
                 marks.insert(k.clone());
@@ -1079,10 +1105,7 @@ fn event_tape_to(
             }
             cohorts.entry(f.timestamp).or_default().push((k, i));
         }
-        for (&t, _) in facts.prices.range((
-            std::ops::Bound::Excluded(ledger.anchor_now),
-            std::ops::Bound::Included(ledger.last_now),
-        )) {
+        for (t, _) in facts.prices.range(ledger.anchor_now + 1..=ledger.last_now) {
             if t.rem_euclid(60_000) == 0 {
                 timeline.push((t, 0, 0, k, 0));
             }
@@ -1298,7 +1321,7 @@ fn event_tape_to(
                 }
                 let p = positions.get_mut(pair).unwrap();
                 if phase == 0 {
-                    p.mark = ledger.pairs[pair].prices[&t];
+                    p.mark = ledger.pairs[pair].prices.get(t).unwrap();
                     if !marks.contains(pair) {
                         marks.insert(pair.clone());
                     }
@@ -1367,7 +1390,12 @@ fn event_tape_to(
 }
 
 impl HslV9Replay {
-    fn checkpoint(&mut self, policy: &Policy, selected: &BTreeSet<PairKey>) -> Result<(), String> {
+    fn checkpoint(
+        &mut self,
+        policy: &Policy,
+        selected: &BTreeSet<PairKey>,
+        steps: &mut Vec<Step>,
+    ) -> Result<(), String> {
         let ledger = self.ledger.as_ref().unwrap();
         if ledger.last_now - ledger.origin <= self.retention_horizon.saturating_mul(2) {
             return Ok(());
@@ -1396,7 +1424,7 @@ impl HslV9Replay {
         boundary.baseline.seed = false;
         let ledger = self.ledger.as_mut().unwrap();
         for facts in ledger.pairs.values_mut() {
-            facts.prices.retain(|t, _| *t > cutoff);
+            facts.prices.retain(|t| t > cutoff);
             facts.fills.retain(|f| f.timestamp > cutoff);
             facts.positions.retain(|_, fact| {
                 fact.position_latest_at
@@ -1442,8 +1470,9 @@ impl HslV9Replay {
         ledger.anchor_fill_ids.clear();
         ledger.origin = cutoff;
         ledger.anchor_now = cutoff;
-        self.steps.retain(|s| s.timestamp > cutoff);
-        self.steps.insert(0, boundary.baseline.clone());
+        steps.retain(|s| s.timestamp > cutoff);
+        steps.insert(0, boundary.baseline.clone());
+        self.tape = Tape::default().advance(steps).0;
         self.recorder
             .events
             .retain(|event| event.timestamp > cutoff);
@@ -1580,7 +1609,7 @@ impl HslV9Replay {
         if let Some(reason) = reconstruct {
             self.ledger = None;
             self.boundary_recorder = None;
-            self.steps.clear();
+            self.tape = Tape::default();
             self.cache_valid = false;
             self.reconstruction = Some(reason);
         }
@@ -1592,7 +1621,7 @@ impl HslV9Replay {
         let ledger = self.ledger.as_mut().unwrap();
         let policy_changed = ledger.policy_key != Ledger::policy_key(&raw);
         ledger.merge(&raw, &input, &mut reasons)?;
-        let (steps, terminal) = match event_tape(ledger, &mut reasons) {
+        let (mut steps, terminal) = match event_tape(ledger, &mut reasons) {
             Ok(steps) => steps,
             Err(TapeError::Invalid(error)) => return Err(error),
             Err(TapeError::Unavailable(reason)) => {
@@ -1603,14 +1632,14 @@ impl HslV9Replay {
                     .into_iter()
                     .map(|p| key(&p.symbol, p.position.pside))
                     .collect();
-                self.checkpoint(&policy, &selected)?;
+                self.checkpoint(&policy, &selected, &mut Vec::new())?;
                 let ledger = self.ledger.as_ref().unwrap();
                 if ledger.last_now - ledger.origin > self.retention_horizon.saturating_mul(2)
                     && ledger.anchor_now < ledger.last_now - self.retention_horizon
                 {
                     self.ledger = None;
                     self.boundary_recorder = None;
-                    self.steps.clear();
+                    self.tape = Tape::default();
                     self.cache_valid = false;
                     self.reconstruction = Some("unavailable_prefix_reconstruction");
                     return self.evaluate_inner(raw, input);
@@ -1637,7 +1666,7 @@ impl HslV9Replay {
             .iter()
             .any(|(k, p)| p.size != 0.0 && !current.contains_key(k))
         {
-            self.checkpoint(&policy, &current.keys().cloned().collect())?;
+            self.checkpoint(&policy, &current.keys().cloned().collect(), &mut Vec::new())?;
             self.cache_valid = false;
             return Ok(Output {
                 continuity: None,
@@ -1667,7 +1696,7 @@ impl HslV9Replay {
                 })
             });
         if stale_quantity {
-            self.checkpoint(&policy, &current.keys().cloned().collect())?;
+            self.checkpoint(&policy, &current.keys().cloned().collect(), &mut Vec::new())?;
             self.cache_valid = false;
             return Ok(Output {
                 continuity: None,
@@ -1680,12 +1709,10 @@ impl HslV9Replay {
                 episodes: 0,
             });
         }
-        let append = self.cache_valid
-            && !policy_changed
-            && steps.len() >= self.steps.len()
-            && steps[..self.steps.len()] == self.steps;
+        let (tape, extends) = self.tape.advance(&steps);
+        let append = self.cache_valid && !policy_changed && extends;
         let first = if append {
-            self.steps.len()
+            self.tape.len
         } else {
             usize::from(ledger.boundary.is_some())
         };
@@ -1697,10 +1724,15 @@ impl HslV9Replay {
             step.apply(&policy, &mut self.recorder)?;
             self.advances += 1;
         }
-        self.steps = steps;
+        self.tape = tape;
         self.cache_valid = true;
         let selected_keys = current.keys().cloned().collect();
-        self.checkpoint(&policy, &selected_keys)?;
+        self.checkpoint(&policy, &selected_keys, &mut steps)?;
+        #[cfg(test)]
+        {
+            self.steps = steps.clone();
+        }
+        drop(steps);
         let current_budget = budget(
             input.snapshot.balance,
             &input.snapshot.mode,
@@ -1813,7 +1845,7 @@ impl HslV9Replay {
             ("initialized".into(), usize::from(self.ledger.is_some())),
             ("rebuilds".into(), self.rebuilds),
             ("advanced_events".into(), self.advances),
-            ("committed_events".into(), self.steps.len()),
+            ("committed_events".into(), self.tape.len),
             (
                 "retained_pairs".into(),
                 self.ledger.as_ref().map_or(0, |l| l.pairs.len()),
@@ -1866,7 +1898,8 @@ impl HslV9Replay {
     }
 
     fn evaluate(&mut self, input_json: &str) -> PyResult<String> {
-        self.evaluate_json(input_json).map_err(PyValueError::new_err)
+        self.evaluate_json(input_json)
+            .map_err(PyValueError::new_err)
     }
     fn evaluate_grids(
         &mut self,
