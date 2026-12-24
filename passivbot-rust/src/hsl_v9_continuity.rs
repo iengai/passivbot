@@ -67,8 +67,8 @@ fn upnl(pairs: &BTreeMap<PairKey, Position>) -> Result<f64, String> {
 }
 
 /// Identity of a committed tape prefix: its length and a 256-bit digest of
-/// its exact steps. Every call derives the whole tape again, so the prefix is
-/// only compared, never read back.
+/// its exact steps. The committed prefix is only compared, never
+/// read back.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Tape {
     len: usize,
@@ -89,14 +89,18 @@ impl Tape {
     }
     /// The tape of `steps`, and whether `self` is a prefix of it.
     fn advance(&self, steps: &[Step]) -> (Self, bool) {
-        let mut hash = Sha256::new();
-        let prior = self.len.min(steps.len());
+        self.advance_from(0, Sha256::new(), steps)
+    }
+    /// As [`Self::advance`], for the tape of `offset` steps already in `hash`
+    /// followed by `steps`.
+    fn advance_from(&self, offset: usize, mut hash: Sha256, steps: &[Step]) -> (Self, bool) {
+        let prior = self.len.saturating_sub(offset).min(steps.len());
         Self::hash(&mut hash, &steps[..prior]);
         let digest: [u8; 32] = hash.clone().finalize().into();
-        let extends = prior == self.len && digest == self.digest;
+        let extends = offset + prior == self.len && digest == self.digest;
         Self::hash(&mut hash, &steps[prior..]);
         let next = Self {
-            len: steps.len(),
+            len: offset + steps.len(),
             digest: hash.finalize().into(),
         };
         (next, extends)
@@ -443,6 +447,44 @@ impl Ledger {
             .is_some_and(|ids| ids.contains(&fill.identity))
     }
 
+    /// SHA-256 of every fact `bootstrap_steps` reads. The immutable anchor and
+    /// its fill cohort are not in it: they live and die with this ledger.
+    fn bootstrap_digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        let mut text = |value: &dyn std::fmt::Debug| {
+            let text = format!("{value:?}");
+            hash.update((text.len() as u64).to_le_bytes());
+            hash.update(text);
+        };
+        text(&(self.origin, self.anchor_now, self.global_sequence));
+        for (key, facts) in &self.pairs {
+            text(&(key, &facts.metadata));
+            for fill in facts.fills.iter().filter(|f| self.bootstrap_fill(key, f)) {
+                text(fill);
+            }
+            for fact in facts.positions.values() {
+                if fact.position_at.is_some_and(|at| at <= self.anchor_now) {
+                    text(&(fact.position_at, &fact.position));
+                }
+            }
+        }
+        for (_, fact) in self.budgets.range(..=(self.anchor_now, i64::MAX)) {
+            text(fact);
+        }
+        for facts in self.pairs.values() {
+            let mut rows = 0u64;
+            for (t, price) in facts.prices.range(i64::MIN..=self.anchor_now) {
+                let mut row = [0u8; 16];
+                row[..8].copy_from_slice(&t.to_le_bytes());
+                row[8..].copy_from_slice(&price.to_bits().to_le_bytes());
+                hash.update(row);
+                rows += 1;
+            }
+            hash.update(rows.to_le_bytes());
+        }
+        hash.finalize().into()
+    }
+
     fn bootstrap(&self) -> Result<Input, String> {
         let mut raw = self.anchor.clone();
         let mut original: BTreeMap<_, _> = std::mem::take(
@@ -534,6 +576,19 @@ impl Ledger {
     }
 }
 
+/// What the forward tape needs from an unchanged bootstrap, without its steps.
+#[derive(Clone)]
+struct Bootstrap {
+    /// [`Ledger::bootstrap_digest`] of the facts it was derived from.
+    digest: [u8; 32],
+    len: usize,
+    last: Step,
+    /// The tape hash after its steps.
+    hash: Sha256,
+    positions: BTreeMap<PairKey, Position>,
+    reasons: BTreeSet<String>,
+}
+
 /// A replay cache owns only retained normalized facts and a disposable Rust
 /// fold. clear_derived_cache rebuilds exactly from the same factual initializer.
 #[cfg_attr(feature = "python", pyclass(module = "passivbot_rust"))]
@@ -541,6 +596,7 @@ impl Ledger {
 pub struct HslV9Replay {
     ledger: Option<Ledger>,
     tape: Tape,
+    bootstrap: Option<Bootstrap>,
     #[cfg(test)]
     steps: Vec<Step>,
     recorder: Recorder,
@@ -1032,6 +1088,7 @@ fn causal_valuation(
     Ok(())
 }
 
+#[cfg(test)]
 fn event_tape(
     ledger: &Ledger,
     reasons: &mut BTreeSet<String>,
@@ -1047,20 +1104,32 @@ fn event_tape_to(
 ) -> Result<(Vec<Step>, BoundaryFacts), TapeError> {
     if let Some(boundary) = &ledger.boundary {
         reasons.extend(boundary.reasons.iter().cloned());
+        return forward_tape(
+            ledger,
+            reasons,
+            through,
+            vec![boundary.baseline.clone()],
+            boundary.positions.clone(),
+            boundary.marks.clone(),
+            boundary.pending_unknown,
+        );
     }
-    let (mut steps, mut positions, mut marks, mut pending_unknown) =
-        if let Some(boundary) = &ledger.boundary {
-            (
-                vec![boundary.baseline.clone()],
-                boundary.positions.clone(),
-                boundary.marks.clone(),
-                boundary.pending_unknown,
-            )
-        } else {
-            let (steps, positions) = bootstrap_steps(ledger, reasons)?;
-            let marks = positions.keys().cloned().collect();
-            (steps, positions, marks, false)
-        };
+    let (steps, positions) = bootstrap_steps(ledger, reasons)?;
+    let marks = positions.keys().cloned().collect();
+    forward_tape(ledger, reasons, through, steps, positions, marks, false)
+}
+
+/// Appends the retained facts after the anchor to `steps`, of which only the
+/// last one is read.
+fn forward_tape(
+    ledger: &Ledger,
+    reasons: &mut BTreeSet<String>,
+    through: Option<i64>,
+    mut steps: Vec<Step>,
+    mut positions: BTreeMap<PairKey, Position>,
+    mut marks: BTreeSet<PairKey>,
+    mut pending_unknown: bool,
+) -> Result<(Vec<Step>, BoundaryFacts), TapeError> {
     let mut fills = BTreeMap::<PairKey, Vec<Fill>>::new();
     let mut account = BTreeMap::<PairKey, Vec<&PositionFact>>::new();
     // mark, pre-fill account, execution, ambiguous/post-fill account, budget,
@@ -1389,7 +1458,108 @@ fn event_tape_to(
     ))
 }
 
+/// The steps after the first `offset` ones of the whole tape.
+struct Derived {
+    offset: usize,
+    steps: Vec<Step>,
+    positions: BTreeMap<PairKey, Position>,
+    tape: Tape,
+    /// The committed tape is a prefix of this one.
+    extends: bool,
+}
+
 impl HslV9Replay {
+    /// The whole event tape, or only its forward part while the bootstrap facts
+    /// are unchanged and the committed tape still extends. `reusable` is false
+    /// when the caller must fold every step again.
+    fn derive(
+        &mut self,
+        reusable: bool,
+        reasons: &mut BTreeSet<String>,
+    ) -> Result<Derived, TapeError> {
+        let ledger = self.ledger.as_ref().unwrap();
+        if ledger.boundary.is_some() {
+            self.bootstrap = None;
+            let (steps, facts) = event_tape_to(ledger, reasons, None)?;
+            let (tape, extends) = self.tape.advance(&steps);
+            return Ok(Derived {
+                offset: 0,
+                steps,
+                positions: facts.positions,
+                tape,
+                extends,
+            });
+        }
+        let digest = ledger.bootstrap_digest();
+        if let Some(prior) = self
+            .bootstrap
+            .as_ref()
+            .filter(|prior| reusable && prior.digest == digest && prior.len <= self.tape.len)
+        {
+            let mut found = prior.reasons.clone();
+            let forward = forward_tape(
+                ledger,
+                &mut found,
+                None,
+                vec![prior.last.clone()],
+                prior.positions.clone(),
+                prior.positions.keys().cloned().collect(),
+                false,
+            );
+            let (mut steps, facts) = match forward {
+                Ok(forward) => forward,
+                Err(error) => {
+                    reasons.extend(found);
+                    return Err(error);
+                }
+            };
+            steps.remove(0);
+            let (tape, extends) = self
+                .tape
+                .advance_from(prior.len, prior.hash.clone(), &steps);
+            if extends {
+                reasons.extend(found);
+                return Ok(Derived {
+                    offset: prior.len,
+                    steps,
+                    positions: facts.positions,
+                    tape,
+                    extends,
+                });
+            }
+        }
+        self.bootstrap = None;
+        let mut found = BTreeSet::new();
+        let (steps, positions) = match bootstrap_steps(ledger, &mut found) {
+            Ok(derived) => derived,
+            Err(error) => {
+                reasons.extend(found);
+                return Err(error);
+            }
+        };
+        let mut hash = Sha256::new();
+        Tape::hash(&mut hash, &steps);
+        self.bootstrap = steps.last().map(|last| Bootstrap {
+            digest,
+            len: steps.len(),
+            last: last.clone(),
+            hash,
+            positions: positions.clone(),
+            reasons: found.clone(),
+        });
+        reasons.extend(found);
+        let marks = positions.keys().cloned().collect();
+        let (steps, facts) = forward_tape(ledger, reasons, None, steps, positions, marks, false)?;
+        let (tape, extends) = self.tape.advance(&steps);
+        Ok(Derived {
+            offset: 0,
+            steps,
+            positions: facts.positions,
+            tape,
+            extends,
+        })
+    }
+
     fn checkpoint(
         &mut self,
         policy: &Policy,
@@ -1621,8 +1791,15 @@ impl HslV9Replay {
         let ledger = self.ledger.as_mut().unwrap();
         let policy_changed = ledger.policy_key != Ledger::policy_key(&raw);
         ledger.merge(&raw, &input, &mut reasons)?;
-        let (mut steps, terminal) = match event_tape(ledger, &mut reasons) {
-            Ok(steps) => steps,
+        let reusable = self.cache_valid && !policy_changed;
+        let Derived {
+            offset,
+            mut steps,
+            positions: terminal,
+            tape,
+            extends,
+        } = match self.derive(reusable, &mut reasons) {
+            Ok(derived) => derived,
             Err(TapeError::Invalid(error)) => return Err(error),
             Err(TapeError::Unavailable(reason)) => {
                 // A ready suffix can follow an unavailable current account
@@ -1683,6 +1860,7 @@ impl HslV9Replay {
         // their UPNL. A quote preview cannot apply the older account quantity
         // after the newer economic fill; that would debit the same loss twice.
         // Exposure mismatches retain the existing atomic preview validation.
+        let ledger = self.ledger.as_ref().unwrap();
         let stale_quantity = held(&current) == held(&terminal)
             && selected.iter().any(|pair| {
                 let k = key(&pair.symbol, pair.position.pside);
@@ -1709,10 +1887,10 @@ impl HslV9Replay {
                 episodes: 0,
             });
         }
-        let (tape, extends) = self.tape.advance(&steps);
-        let append = self.cache_valid && !policy_changed && extends;
+        let ledger = self.ledger.as_ref().unwrap();
+        let append = reusable && extends;
         let first = if append {
-            self.tape.len
+            self.tape.len - offset
         } else {
             usize::from(ledger.boundary.is_some())
         };
@@ -1730,7 +1908,9 @@ impl HslV9Replay {
         self.checkpoint(&policy, &selected_keys, &mut steps)?;
         #[cfg(test)]
         {
-            self.steps = steps.clone();
+            let bounded = self.ledger.as_ref().unwrap().boundary.is_some();
+            self.steps.truncate(if bounded { 0 } else { offset });
+            self.steps.extend(steps.iter().cloned());
         }
         drop(steps);
         let current_budget = budget(
@@ -2442,6 +2622,143 @@ mod tests {
             .collect();
         value["snapshot"]["pairs"][0]["prices"] = json!(prices);
         value
+    }
+
+    #[test]
+    fn unavailable_bootstrap_keeps_its_reasons() {
+        let mut value = facts(100, 0, 90.0);
+        let pair = &mut value["snapshot"]["pairs"][0];
+        pair["position_at"] = json!(90);
+        let mut fill = execution("late", 95, Some(-0.5), -5.0, 0);
+        fill["price"] = json!(null);
+        pair["fills"] = json!([fill]);
+        let output = run(&mut HslV9Replay::default(), value);
+        assert_eq!(
+            output.unavailable_reason.as_deref(),
+            Some("causal_position_mark_unavailable")
+        );
+        assert!(output.reasons.contains("candle_free_reference"));
+        assert!(output.reasons.contains("historical_budget_estimate"));
+    }
+
+    #[test]
+    fn reused_bootstrap_matches_a_full_derivation() {
+        let mut seed = 7u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        let (mut reused, mut corrected, mut unavailable, mut bounded) = (0, 0, 0, 0);
+        for _ in 0..80 {
+            let mut replay = HslV9Replay::default();
+            let mut full = HslV9Replay::default();
+            let mut minute = 8 + next(30) as i64;
+            let start = next(5) as i64 * 60_000;
+            let window = [12, 60][next(2) as usize] * 60_000;
+            let (mut size, mut balance) = (1.0, 1000.0);
+            let mut prices = BTreeMap::new();
+            let mut fills: Vec<Value> = vec![];
+            let mut budgets = facts(1, 0, 90.0)["budget_observations"]
+                .as_array()
+                .unwrap()
+                .clone();
+            for m in 0..=minute {
+                prices.insert(m, 88.0 + next(6) as f64);
+            }
+            for turn in 0..25 {
+                let now = minute * 60_000 + 1 + turn;
+                match next(14) {
+                    // Facts at or before the anchor.
+                    0 => {
+                        let m = next(minute as u64 + 1) as i64;
+                        prices.insert(m, 80.0 + next(20) as f64);
+                        corrected += 1;
+                    }
+                    1 => {
+                        let at = 1 + next(now as u64 - 1) as i64;
+                        let late = execution(&format!("late{turn}"), at, Some(0.5), -1.0, turn);
+                        fills.push(late);
+                        corrected += 1;
+                    }
+                    2 => {
+                        let mut fact = budgets[0].clone();
+                        fact["timestamp"] = json!(1 + next(now as u64 - 1));
+                        fact["order"] = json!(i64::MAX);
+                        fact["balance"] = json!(900 + next(200));
+                        fact["estimated"] = json!(false);
+                        budgets.push(fact);
+                        corrected += 1;
+                    }
+                    // Facts after it.
+                    3 => {
+                        size = next(3) as f64;
+                        balance -= 1.0;
+                    }
+                    4 => {
+                        let trade =
+                            execution(&format!("new{turn}"), now - 1, Some(-0.5), -2.0, turn);
+                        fills.push(trade);
+                    }
+                    5..=8 => {
+                        for _ in 0..=next(6) {
+                            minute += 1;
+                            prices.insert(minute, 88.0 + next(6) as f64);
+                        }
+                    }
+                    9 => {
+                        replay.clear_derived_cache();
+                        full.clear_derived_cache();
+                    }
+                    _ => {}
+                }
+                fills.sort_by_key(|f| f["timestamp"].as_i64());
+                budgets.sort_by_key(|f| (f["timestamp"].as_i64(), f["order"].as_i64()));
+                budgets.dedup_by_key(|f| (f["timestamp"].as_i64(), f["order"].as_i64()));
+                let now = minute * 60_000 + 1 + turn;
+                let start = start.max(now - window);
+                let mut value = facts(now, start, 90.0);
+                value["memory_ema_span_minutes"] = json!(41.0);
+                value["drawdown_fraction_ema_span_minutes"] = json!(7.0);
+                value["snapshot"]["balance"] = json!(balance);
+                value["budget_observations"] = json!(budgets);
+                let pair = &mut value["snapshot"]["pairs"][0];
+                pair["position"]["size"] = json!(size);
+                pair["position_at"] = json!(now - [0, 2][next(2) as usize]);
+                pair["fills"] = fills
+                    .iter()
+                    .filter(|f| f["timestamp"].as_i64() >= Some(start))
+                    .cloned()
+                    .collect();
+                pair["prices"] = prices
+                    .iter()
+                    .filter(|(m, _)| **m * 60_000 >= start)
+                    .map(|(m, p)| ((m * 60_000).to_string(), json!(p)))
+                    .collect();
+                let input = || serde_json::from_value::<Input>(value.clone()).unwrap();
+                let before = replay.bootstrap.as_ref().map(|b| (b.digest, b.len));
+                full.bootstrap = None;
+                let a = replay.consume(value.clone(), input());
+                let b = full.consume(value.clone(), input());
+                let text = |r: &Result<Output, String>| match r {
+                    Ok(output) => serde_json::to_string(output).unwrap(),
+                    Err(error) => error.clone(),
+                };
+                assert_eq!(text(&a), text(&b));
+                assert_eq!(replay.steps, full.steps);
+                assert_eq!(replay.tape, full.tape);
+                assert_eq!(replay.cache_info(), full.cache_info());
+                let after = replay.bootstrap.as_ref().map(|b| (b.digest, b.len));
+                reused += usize::from(before.is_some() && before == after);
+                unavailable += usize::from(a.is_ok_and(|o| o.unavailable_reason.is_some()));
+                bounded +=
+                    usize::from(replay.ledger.as_ref().is_some_and(|l| l.boundary.is_some()));
+            }
+        }
+        assert!(
+            reused > 1000,
+            "{reused} {corrected} {unavailable} {bounded}"
+        );
+        assert!(corrected > 300 && unavailable > 20 && bounded > 100);
     }
 
     #[test]
